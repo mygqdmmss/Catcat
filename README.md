@@ -247,6 +247,8 @@ KuroCat 单文件原生内置 **Stdio** 与 **本机 Streamable HTTP（`127.0.0.
 
 自定义猫咪配置保存在 `%APPDATA%\kuro-cat-pet\cats.json`（Windows）或 `~/Library/Application Support/kuro-cat-pet/cats.json`（macOS），支持手动编辑热重载。
 
+在新电脑上使用困困时，将[困困的外观预设](examples/kunkun.json)作为 `upsert_cat` 的 `cat` 参数，并设置 `activate: true`，即可切换到这只布偶猫。
+
 </details>
 
 ---

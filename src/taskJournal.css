@@ -1,0 +1,163 @@
+#task-journal-launcher {
+  position: absolute;
+  left: max(0px, calc(10% - 18px));
+  bottom: max(0px, calc(8% - 15px));
+  z-index: 4;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+#task-journal-launcher[hidden], .task-journal-page [hidden],
+#task-journal-launcher [hidden] { display: none !important; }
+.task-journal-book {
+  position: relative;
+  display: inline-block;
+  width: 17px;
+  height: 20px;
+  flex: none;
+  box-sizing: border-box;
+  border: 1px solid #334944;
+  border-left: 3px solid #344e46;
+  border-radius: 2px 4px 4px 2px;
+  background: linear-gradient(90deg,#6e8b78,#587364);
+  box-shadow: inset 0 -2px 0 #e7dbbe, 0 1px 2px #2c362c69;
+}
+.task-journal-book::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: 5px;
+  height: 4px;
+  border-radius: 1px;
+  background: #f1e7c9;
+}
+.task-journal-book::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  bottom: -3px;
+  width: 3px;
+  height: 5px;
+  background: #ba724f;
+  clip-path: polygon(0 0,100% 0,100% 100%,50% 72%,0 100%);
+}
+#task-journal-launcher .task-journal-book { transform: rotate(-8deg); }
+#task-journal-launcher:hover .task-journal-book { transform: rotate(-3deg) translateY(-1px); }
+#task-journal-launcher [data-journal-unread] {
+  position: absolute;
+  right: 2px;
+  top: 1px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid #fff7e8;
+  border-radius: 50%;
+  background: #c85d3b;
+  box-shadow: 0 1px 2px #74442766;
+  pointer-events: none;
+}
+#task-journal-launcher:focus-visible, .task-journal-page :focus-visible {
+  outline: 2px solid #367258;
+  outline-offset: -2px;
+}
+.task-journal-page {
+  width: 100%;
+  height: 100vh;
+  margin: 0;
+  color: #302f27;
+  font: 13px/1.45 "Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+}
+body:has(.task-journal-page), body.task-journal-page { margin: 0; overflow: hidden; background: transparent; }
+.task-journal-page * { box-sizing: border-box; }
+#task-journal-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid #b8ad94;
+  border-radius: 11px;
+  background: #fffaf0;
+}
+.task-journal-header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  min-height: 49px;
+  padding: 8px 10px 8px 16px;
+  background: #edeedf;
+  border-bottom: 1px solid #d1d0b9;
+}
+.task-journal-header h1 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: .01em;
+}
+.task-journal-page button { font: inherit; color: inherit; cursor: pointer; }
+#task-journal-close {
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #585e4e;
+  font: 23px/1 system-ui,sans-serif;
+}
+#task-journal-close:hover { background: #dcdfce; }
+.task-journal-date {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 10px 6px 4px;
+  color: #706c5d;
+  font-size: 12px;
+}
+.task-journal-date h2 { margin: 0; color: #4f5746; font: inherit; font-weight: 650; }
+#task-journal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #b8b09b transparent;
+  padding: 0 10px 7px;
+}
+#task-journal-list { list-style: none; padding: 0; margin: 0; }
+#task-journal-list [data-journal-entry]+li { border-top: 1px solid #e6dece; }
+.task-journal-item {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 8px 6px 9px;
+  border: 0;
+  border-radius: 4px;
+  text-align: start;
+  background: transparent;
+}
+button.task-journal-item:hover { background: #eeeedd; }
+.task-journal-meta { display: flex; align-items: baseline; gap: 9px; font-size: 11px; line-height: 1.45; }
+.task-journal-meta time { color: #6b6659; font-variant-numeric: tabular-nums; }
+[data-journal-status] { font-weight: 650; color: #37634d; }
+[data-journal-status="error"] { color: #aa472c; }
+.task-journal-entry-title {
+  display: block;
+  margin-top: 2px;
+  color: #373529;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+button .task-journal-entry-title::after { content: " ↗"; font-size: 11px; color: #54735e; }
+#task-journal-empty { margin: 13px 6px; color: #716d60; line-height: 1.6; }
+.task-journal-notice { flex: none; padding: 7px 13px; border-top: 1px solid #e5d5bb; color: #824c35; font-size: 12px; }
+.task-journal-notice button { border: 0; padding: 2px 6px; background: transparent; text-decoration: underline; }

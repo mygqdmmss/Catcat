@@ -1,7 +1,7 @@
 import './style.css';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emitTo, listen } from '@tauri-apps/api/event';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import {
@@ -871,6 +871,8 @@ function syncUI(): void {
   renderBreedPills();
 
   const renderMode = settings.renderMode === '2d' ? '2d' : '3d';
+  const visitButton = document.getElementById('invite-tuantuan');
+  if (visitButton) visitButton.hidden = renderMode !== '3d' || settings.catBreed !== 'kunkun';
   const collarColor =
     settings.collarColor === 'red' ||
     settings.collarColor === 'blue' ||
@@ -1347,6 +1349,10 @@ async function bootstrap(): Promise<void> {
       }
 
       switch (target.dataset.action) {
+        case 'invite-tuantuan':
+          closeMenu();
+          void emitTo('main', 'kuro-invite-tuantuan');
+          break;
         case 'toggle-privacy':
           void applySettingsPatch({ privacyPasswordGuard: !(settings.privacyPasswordGuard !== false) });
           break;

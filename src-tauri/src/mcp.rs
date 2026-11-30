@@ -16,7 +16,7 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Real-time AI Coding Companion / pet interaction payload broadcast to both the desktop
 /// pet window (`kuro-agent-event`) and the OBS Browser Source SSE stream (`agentEvent`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCompanionEvent {
     /// "status" | "action" | "bubble"
@@ -44,6 +44,11 @@ pub struct AgentCompanionEvent {
     pub ttl_ms: Option<u64>,
     #[serde(default)]
     pub ts: u64,
+    /// Identifies one task across native hooks and the completion notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub journal_start: bool,
 }
 
 fn now_epoch_ms() -> u64 {
@@ -278,6 +283,35 @@ pub fn parse_hook_payload_with_session(
     event_hint: Option<&str>,
     text_hint: Option<&str>,
 ) -> Option<AgentCompanionEvent> {
+    let mut event = parse_hook_event(raw, source_hint, session_hint, event_hint, text_hint)?;
+    event.journal_turn = ["turn_id", "turn-id", "turnId"].iter()
+        .find_map(|key| raw.get(*key).and_then(Value::as_str))
+        .filter(|id| !id.is_empty() && id.len() <= 128 &&
+            id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c)))
+        .map(str::to_owned);
+    event.journal_start = matches!(hook_event_name(raw).to_ascii_lowercase().as_str(),
+        "userpromptsubmit" | "beforesubmitprompt" | "pre_user_prompt" | "preinvocation" | "beforeagent" | "turn/start");
+    Some(event)
+}
+
+fn hook_event_name(raw: &Value) -> &str {
+    raw
+        .get("hookEventName")
+        .or_else(|| raw.get("hook_event_name"))
+        .or_else(|| raw.get("agent_action_name"))
+        .or_else(|| raw.get("event"))
+        .or_else(|| raw.get("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+}
+
+fn parse_hook_event(
+    raw: &Value,
+    source_hint: Option<&str>,
+    session_hint: Option<&str>,
+    event_hint: Option<&str>,
+    text_hint: Option<&str>,
+) -> Option<AgentCompanionEvent> {
     let ts = now_epoch_ms();
     let source = detect_hook_source(raw, source_hint);
     let session = extract_hook_session(raw, session_hint);
@@ -310,6 +344,7 @@ pub fn parse_hook_payload_with_session(
                 sound: explicit_sound,
                 ttl_ms: Some(explicit_ttl.unwrap_or(5_000)),
                 ts,
+                ..Default::default()
             });
         }
     }
@@ -345,6 +380,7 @@ pub fn parse_hook_payload_with_session(
                 sound: Some(explicit_sound.unwrap_or(default_sound)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(default_ttl)),
                 ts,
+                ..Default::default()
             });
         }
     }
@@ -365,6 +401,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(6_500)),
                     ts,
+                    ..Default::default()
                 });
             }
             "approval-requested" | "approval-required" => {
@@ -380,6 +417,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
                     ts,
+                    ..Default::default()
                 });
             }
             "turn-aborted" | "agent-turn-aborted" | "interrupt" => {
@@ -395,6 +433,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(false),
                     ttl_ms: Some(1_000),
                     ts,
+                    ..Default::default()
                 });
             }
             _ => {}
@@ -406,14 +445,7 @@ pub fn parse_hook_payload_with_session(
     //    - Claude Code / WorkBuddy / Codex `hooks.json` / Cursor: `hook_event_name`, `tool_name`
     //    - Windsurf Cascade Hooks: `agent_action_name` (`pre_user_prompt`, `pre_write_code`, `post_cascade_response`, ...)
     //    - DeepSeek Harness (`dsh` / `dsh-hooks`): `event` or `type` (`turn/start`, `tool/call`, `approval/asked`, `turn/end`)
-    let hook_event = raw
-        .get("hookEventName")
-        .or_else(|| raw.get("hook_event_name"))
-        .or_else(|| raw.get("agent_action_name"))
-        .or_else(|| raw.get("event"))
-        .or_else(|| raw.get("type"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let hook_event = hook_event_name(raw);
     if hook_event.is_empty() {
         // Text-only bubble fallback
         if let Some(txt) = override_text {
@@ -429,6 +461,7 @@ pub fn parse_hook_payload_with_session(
                 sound: Some(explicit_sound.unwrap_or(false)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(5_000)),
                 ts,
+                ..Default::default()
             });
         }
         return None;
@@ -481,6 +514,7 @@ pub fn parse_hook_payload_with_session(
             sound: Some(false),
             ttl_ms: Some(explicit_ttl.unwrap_or(3_200)),
             ts,
+            ..Default::default()
         }),
         "sessionend" | "session_end" | "interrupt" | "turn_aborted" | "turnaborted" => {
             Some(AgentCompanionEvent {
@@ -495,6 +529,7 @@ pub fn parse_hook_payload_with_session(
                 sound: Some(false),
                 ttl_ms: Some(1_000),
                 ts,
+                ..Default::default()
             })
         }
         "turn/start" | "step/start" => Some(AgentCompanionEvent {
@@ -509,6 +544,7 @@ pub fn parse_hook_payload_with_session(
             sound: Some(false),
             ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
             ts,
+            ..Default::default()
         }),
         "preinvocation"
         | "userpromptsubmit"
@@ -527,6 +563,7 @@ pub fn parse_hook_payload_with_session(
                 sound: Some(false),
                 ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
                 ts,
+                ..Default::default()
             })
         }
         "pre_write_code" | "post_write_code" => Some(AgentCompanionEvent {
@@ -541,6 +578,7 @@ pub fn parse_hook_payload_with_session(
             sound: Some(false),
             ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
             ts,
+            ..Default::default()
         }),
         "pre_run_command" | "post_run_command" => Some(AgentCompanionEvent {
             kind: "status".to_string(),
@@ -554,6 +592,7 @@ pub fn parse_hook_payload_with_session(
             sound: Some(false),
             ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
             ts,
+            ..Default::default()
         }),
         "pre_read_code" | "post_read_code" => Some(AgentCompanionEvent {
             kind: "status".to_string(),
@@ -567,6 +606,7 @@ pub fn parse_hook_payload_with_session(
             sound: Some(false),
             ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
             ts,
+            ..Default::default()
         }),
         "pretooluse" | "posttooluse" | "postinvocation" | "beforeshellexecution"
         | "afterfileedit" | "subagentstart" | "tool/call" | "pre_mcp_tool_use"
@@ -584,6 +624,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(8_000)),
                     ts,
+                    ..Default::default()
                 });
             }
             if is_user_question_tool(tool_name) {
@@ -599,6 +640,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
                     ts,
+                    ..Default::default()
                 });
             }
             let (label, auto_type) = label_for_tool(tool_name);
@@ -614,6 +656,7 @@ pub fn parse_hook_payload_with_session(
                 sound: Some(false),
                 ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
                 ts,
+                ..Default::default()
             })
         }
         "tool/result" => {
@@ -630,6 +673,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(8_000)),
                     ts,
+                    ..Default::default()
                 });
             }
             Some(AgentCompanionEvent {
@@ -644,6 +688,7 @@ pub fn parse_hook_payload_with_session(
                 sound: Some(false),
                 ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
                 ts,
+                ..Default::default()
             })
         }
         "posttoolusefailure" | "erroroccurred" => Some(AgentCompanionEvent {
@@ -658,6 +703,7 @@ pub fn parse_hook_payload_with_session(
             sound: Some(explicit_sound.unwrap_or(true)),
             ttl_ms: Some(explicit_ttl.unwrap_or(8_500)),
             ts,
+            ..Default::default()
         }),
         "permissionrequest" | "approval/asked" | "approval/request" => {
             // Suppress false waiting alerts when the client is running in auto-approval / bypass mode (#128)
@@ -676,6 +722,7 @@ pub fn parse_hook_payload_with_session(
                 sound: Some(explicit_sound.unwrap_or(true)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
                 ts,
+                ..Default::default()
             })
         }
         "notification" => {
@@ -706,6 +753,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
                     ts,
+                    ..Default::default()
                 })
             } else if ntype == "idle_prompt" {
                 Some(AgentCompanionEvent {
@@ -720,6 +768,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(false),
                     ttl_ms: Some(1_000),
                     ts,
+                    ..Default::default()
                 })
             } else {
                 override_text.map(|txt| AgentCompanionEvent {
@@ -734,6 +783,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(false)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(5_000)),
                     ts,
+                    ..Default::default()
                 })
             }
         }
@@ -762,6 +812,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(false),
                     ttl_ms: Some(1_000),
                     ts,
+                    ..Default::default()
                 });
             }
             if term_reason.eq_ignore_ascii_case("blocked") {
@@ -777,6 +828,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
                     ts,
+                    ..Default::default()
                 });
             }
             if term_reason.eq_ignore_ascii_case("ERROR")
@@ -796,6 +848,7 @@ pub fn parse_hook_payload_with_session(
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(9_000)),
                     ts,
+                    ..Default::default()
                 });
             }
             Some(AgentCompanionEvent {
@@ -810,6 +863,7 @@ pub fn parse_hook_payload_with_session(
                 sound: Some(explicit_sound.unwrap_or(true)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(6_500)),
                 ts,
+                ..Default::default()
             })
         }
         _ => None,
@@ -2720,6 +2774,24 @@ fn handle_http_conn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journal_metadata_survives_forwarding_and_distinguishes_starts_from_tools() {
+        let start = json!({"hook_event_name":"UserPromptSubmit","session_id":"chat","turn_id":"turn-123"});
+        let event = parse_hook_payload(&start, Some("Codex"), None, None).unwrap();
+        let wire = serde_json::to_value(&event).unwrap();
+        assert_eq!(wire["journalStart"], true);
+        let forwarded: AgentCompanionEvent = serde_json::from_value(wire).unwrap();
+        assert_eq!(forwarded.journal_turn.as_deref(), Some("turn-123"));
+        let done = json!({"type":"agent-turn-complete","thread-id":"chat","turn-id":"turn-123"});
+        let event = parse_hook_payload(&done, Some("Codex"), None, None).unwrap();
+        assert!(!event.journal_start);
+        assert_eq!(event.journal_turn.as_deref(), Some("turn-123"));
+        let tool = json!({"hook_event_name":"PostToolUse","turn_id":"some private sentence"});
+        let event = parse_hook_payload(&tool, Some("Codex"), None, None).unwrap();
+        assert!(!event.journal_start);
+        assert!(event.journal_turn.is_none());
+    }
 
     #[test]
     fn parses_antigravity_lifecycle_hooks() {

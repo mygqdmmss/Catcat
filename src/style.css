@@ -56,6 +56,36 @@ html.win7-ulw-mode .treat-hud-pill {
   background: transparent;
 }
 
+.codex-paper {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  max-width: 62%;
+  min-height: 24px;
+  padding: 1px 7px 1px 4px;
+  transform-origin: 5px 0;
+  transform: rotate(4deg);
+  border: 1px solid #ad9470;
+  border-radius: 2px 1px 5px 2px;
+  background: linear-gradient(135deg, #e1cda6 0 5px, #fff1d4 5.5px, #fff7e5 44%, #f5e4c3);
+  box-shadow: 0 2px 3px #3e2a1c42;
+  color: #493928;
+}
+.codex-paper[hidden], .codex-paper button[hidden] { display: none; }
+.codex-paper button {
+  min-width: 0;
+  padding: 2px 3px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: 600 clamp(10px, 4vw, 13px)/1.35 system-ui, sans-serif;
+  cursor: pointer;
+}
+.codex-paper [data-paper-open] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.codex-paper [data-paper-next] { flex: none; border-left: 1px dashed #b59d77; font-size: 10px; }
+.codex-paper button:hover { text-decoration: underline; }
+.codex-paper button:focus-visible { outline: 1px solid #735631; }
+
 #pet-canvas.hidden,
 #pet-canvas-3d.hidden,
 [data-pad-error].hidden,
@@ -2850,6 +2880,7 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   gap: 5px;
 }
 
+.emotion-btn[hidden] { display: none; }
 .emotion-btn {
   display: inline-flex;
   align-items: center;

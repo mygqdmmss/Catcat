@@ -64,7 +64,8 @@ enum RawHookMsg {
         scan: u32,
         source: KeySource,
     },
-    MouseDown(&'static str),
+    // The Windows primary press carries its physical screen origin across the worker queue.
+    MouseDown(&'static str, Option<(i32, i32)>),
     MouseUp(&'static str),
     MouseWheel(i16),
     MouseMove {
@@ -119,6 +120,10 @@ pub fn trackpad_suspended() -> bool {
 
 pub fn set_password_privacy_active(active: bool) {
     PASSWORD_PRIVACY_ACTIVE.store(active, Ordering::SeqCst);
+}
+
+pub(crate) fn password_privacy_active() -> bool {
+    PASSWORD_PRIVACY_ACTIVE.load(Ordering::Acquire)
 }
 
 pub fn set_expression_hotkeys_enabled(enabled: bool) {
@@ -242,6 +247,15 @@ pub fn is_live_pen_active() -> bool {
         return false;
     }
     true
+}
+
+#[cfg(windows)]
+fn win_primary_press_at_cursor() -> RawHookMsg {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT { x: 0, y: 0 };
+    let origin = (unsafe { GetCursorPos(&mut pt) } != 0).then_some((pt.x, pt.y));
+    RawHookMsg::MouseDown("left", origin)
 }
 
 #[cfg(windows)]
@@ -666,6 +680,8 @@ pub fn start_global_hooks(app: AppHandle) {
         let mut pause_matcher = PauseHotkeyMatcher::new();
         #[cfg(not(windows))]
         let mut last_pause_hotkey_at = Instant::now() - Duration::from_secs(1);
+        #[cfg(windows)]
+        let mut mouse_yield = crate::mouse_yield::MouseYield::default();
         let mut was_paused = false;
         let mut last_mouse_emit = Instant::now() - Duration::from_secs(1);
         let mut last_mouse_xy: Option<(i32, i32)> = None;
@@ -822,6 +838,8 @@ pub fn start_global_hooks(app: AppHandle) {
 
             if HOOKS_PAUSED.load(Ordering::Relaxed) {
                 if !was_paused {
+                    #[cfg(windows)]
+                    mouse_yield.release();
                     suppressed_hotkey_vks.fill(false);
                     was_paused = true;
                 }
@@ -913,7 +931,11 @@ pub fn start_global_hooks(app: AppHandle) {
                             emit_input(&app, InputEvent::KeyUp { vk, scan });
                         }
                     }
-                    RawHookMsg::MouseDown(btn) => {
+                    RawHookMsg::MouseDown(btn, _origin) => {
+                        #[cfg(windows)]
+                        if btn == "left" && !mouse_down[0] {
+                            mouse_yield.press(&app, _origin);
+                        }
                         record_focus_trigger_input();
                         if let Some(i) = btn_index(btn) {
                             mouse_down[i] = true;
@@ -928,6 +950,10 @@ pub fn start_global_hooks(app: AppHandle) {
                         );
                     }
                     RawHookMsg::MouseUp(btn) => {
+                        #[cfg(windows)]
+                        if btn == "left" {
+                            mouse_yield.release();
+                        }
                         if let Some(i) = btn_index(btn) {
                             mouse_down[i] = false;
                         }
@@ -942,6 +968,10 @@ pub fn start_global_hooks(app: AppHandle) {
                         emit_input(&app, InputEvent::MouseWheel { delta });
                     }
                     RawHookMsg::MouseMove { x, y } => {
+                        #[cfg(windows)]
+                        if mouse_down[0] {
+                            mouse_yield.motion(&app, (x, y));
+                        }
                         // Drop synthetic 0px repeats and 1px optical sensor desk vibration so sleeping cats are never falsely woken!
                         if let Some((lx, ly)) = last_mouse_xy {
                             if (x - lx).abs() <= 1 && (y - ly).abs() <= 1 {
@@ -972,6 +1002,9 @@ pub fn start_global_hooks(app: AppHandle) {
                 if now.duration_since(last_reconcile) >= Duration::from_millis(450) {
                     last_reconcile = now;
                     reconcile_windows_held_state(&app, &mut dedup, &mut mouse_down);
+                    if !mouse_down[0] {
+                        mouse_yield.release();
+                    }
                 }
             }
             #[cfg(not(windows))]
@@ -1116,8 +1149,8 @@ pub(crate) fn map_raw_keyboard_event(
 mod win_raw_input {
     use super::{
         is_windows_pen_extra_info, map_raw_keyboard_event, record_pen_input,
-        record_regular_mouse_input, KeySource, RawHookMsg, HOOKS_PAUSED, HOOK_TX,
-        LAST_HOOK_MOUSE_MS, LAST_HOOK_MOUSE_X, LAST_HOOK_MOUSE_Y, WIN_HOOK_LEFT_DOWN,
+        record_regular_mouse_input, win_primary_press_at_cursor, KeySource, RawHookMsg, HOOKS_PAUSED,
+        HOOK_TX, LAST_HOOK_MOUSE_MS, LAST_HOOK_MOUSE_X, LAST_HOOK_MOUSE_Y, WIN_HOOK_LEFT_DOWN,
     };
     use std::cell::Cell;
     use std::ffi::c_void;
@@ -1394,10 +1427,10 @@ mod win_raw_input {
 
                                         if (btn_flags & RI_MOUSE_LEFT_BUTTON_DOWN) != 0 {
                                             if swapped {
-                                                let _ = tx.try_send(RawHookMsg::MouseDown("right"));
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("right", None));
                                             } else {
                                                 WIN_HOOK_LEFT_DOWN.store(true, Ordering::Release);
-                                                let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                                                let _ = tx.try_send(win_primary_press_at_cursor());
                                             }
                                         }
                                         if (btn_flags & RI_MOUSE_LEFT_BUTTON_UP) != 0 {
@@ -1411,9 +1444,9 @@ mod win_raw_input {
                                         if (btn_flags & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0 {
                                             if swapped {
                                                 WIN_HOOK_LEFT_DOWN.store(true, Ordering::Release);
-                                                let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                                                let _ = tx.try_send(win_primary_press_at_cursor());
                                             } else {
-                                                let _ = tx.try_send(RawHookMsg::MouseDown("right"));
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("right", None));
                                             }
                                         }
                                         if (btn_flags & RI_MOUSE_RIGHT_BUTTON_UP) != 0 {
@@ -1425,7 +1458,7 @@ mod win_raw_input {
                                             }
                                         }
                                         if (btn_flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0 {
-                                            let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
+                                            let _ = tx.try_send(RawHookMsg::MouseDown("middle", None));
                                         }
                                         if (btn_flags & RI_MOUSE_MIDDLE_BUTTON_UP) != 0 {
                                             let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
@@ -1605,7 +1638,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isiz
                         record_regular_mouse_input();
                     }
                     WIN_HOOK_LEFT_DOWN.store(true, Ordering::Release);
-                    let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                    let _ = tx.try_send(RawHookMsg::MouseDown("left", Some((ms.pt.x, ms.pt.y))));
                 }
                 WM_LBUTTONUP => {
                     if is_pen {
@@ -1620,7 +1653,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isiz
                     } else {
                         record_regular_mouse_input();
                     }
-                    let _ = tx.try_send(RawHookMsg::MouseDown("right"));
+                    let _ = tx.try_send(RawHookMsg::MouseDown("right", None));
                 }
                 WM_RBUTTONUP => {
                     if is_pen {
@@ -1634,7 +1667,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isiz
                     } else {
                         record_regular_mouse_input();
                     }
-                    let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
+                    let _ = tx.try_send(RawHookMsg::MouseDown("middle", None));
                 }
                 WM_MBUTTONUP => {
                     if is_pen {
@@ -2835,19 +2868,19 @@ pub mod macos_hook {
                         } else {
                             crate::input_hook::record_regular_mouse_input();
                         }
-                        let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                        let _ = tx.try_send(RawHookMsg::MouseDown("left", None));
                     }
                     K_CG_EVENT_LEFT_MOUSE_UP => {
                         let _ = tx.try_send(RawHookMsg::MouseUp("left"));
                     }
                     K_CG_EVENT_RIGHT_MOUSE_DOWN => {
-                        let _ = tx.try_send(RawHookMsg::MouseDown("right"));
+                        let _ = tx.try_send(RawHookMsg::MouseDown("right", None));
                     }
                     K_CG_EVENT_RIGHT_MOUSE_UP => {
                         let _ = tx.try_send(RawHookMsg::MouseUp("right"));
                     }
                     K_CG_EVENT_OTHER_MOUSE_DOWN => {
-                        let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
+                        let _ = tx.try_send(RawHookMsg::MouseDown("middle", None));
                     }
                     K_CG_EVENT_OTHER_MOUSE_UP => {
                         let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
@@ -4081,13 +4114,13 @@ pub mod linux_hook {
                             // X11 ButtonPress
                             match detail {
                                 1 => {
-                                    let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                                    let _ = tx.try_send(RawHookMsg::MouseDown("left", None));
                                 }
                                 2 => {
-                                    let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
+                                    let _ = tx.try_send(RawHookMsg::MouseDown("middle", None));
                                 }
                                 3 => {
-                                    let _ = tx.try_send(RawHookMsg::MouseDown("right"));
+                                    let _ = tx.try_send(RawHookMsg::MouseDown("right", None));
                                 }
                                 4 => {
                                     let _ = tx.try_send(RawHookMsg::MouseWheel(120));
@@ -4812,14 +4845,14 @@ pub mod linux_hook {
                                     match code {
                                         BTN_LEFT => {
                                             if val == 1 {
-                                                let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("left", None));
                                             } else if val == 0 {
                                                 let _ = tx.try_send(RawHookMsg::MouseUp("left"));
                                             }
                                         }
                                         BTN_RIGHT => {
                                             if val == 1 {
-                                                let _ = tx.try_send(RawHookMsg::MouseDown("right"));
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("right", None));
                                             } else if val == 0 {
                                                 let _ = tx.try_send(RawHookMsg::MouseUp("right"));
                                             }
@@ -4832,7 +4865,7 @@ pub mod linux_hook {
                                         BTN_TOUCH => {
                                             if val == 1 {
                                                 crate::input_hook::record_pen_input();
-                                                let _ = tx.try_send(RawHookMsg::MouseDown("left"));
+                                                let _ = tx.try_send(RawHookMsg::MouseDown("left", None));
                                             } else if val == 0 {
                                                 let _ = tx.try_send(RawHookMsg::MouseUp("left"));
                                             }
@@ -4840,7 +4873,7 @@ pub mod linux_hook {
                                         BTN_MIDDLE => {
                                             if val == 1 {
                                                 let _ =
-                                                    tx.try_send(RawHookMsg::MouseDown("middle"));
+                                                    tx.try_send(RawHookMsg::MouseDown("middle", None));
                                             } else if val == 0 {
                                                 let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
                                             }

@@ -2,6 +2,7 @@
 
 mod bubble_headroom;
 mod cats;
+mod codex_notes;
 mod companion_hooks;
 mod config;
 mod game_detect;
@@ -9,6 +10,9 @@ mod gamepad;
 mod handover_stage;
 mod i18n;
 mod input_hook;
+mod journal_window;
+#[cfg(windows)]
+mod mouse_yield;
 mod linux_webview;
 #[cfg(any(target_os = "macos", test))]
 mod mac_keycodes;
@@ -18,6 +22,7 @@ mod mcp;
 mod obs;
 mod privacy;
 mod tray;
+mod task_journal;
 #[cfg(target_os = "macos")]
 mod trackpad;
 mod updater;
@@ -578,6 +583,7 @@ fn linux_keep_open_menu_above_pet(app: &AppHandle) {
 }
 
 pub fn set_pet_visible(app: &AppHandle, visible: bool) {
+    if !visible { journal_window::dismiss(app); }
     #[cfg(windows)]
     let on_top = app
         .state::<AppState>()
@@ -6281,6 +6287,7 @@ fn start_hit_test_loop(
                         ]
                     });
                     let spec = linux_webview::LinuxInputRegionSpec {
+                        journal_rect: journal_window::launcher_region(),
                         win_log_w,
                         win_log_h,
                         full_capture: is_drag_l || is_treat_l,
@@ -6628,6 +6635,12 @@ fn start_hit_test_loop(
             }
             let alt_override = input_hook::is_alt_pressed();
             let effective_locked = locked && !alt_override;
+            #[cfg(not(target_os = "linux"))]
+            let over_widget = {
+                let x = (cx - win_x) as f64 / sf.max(0.1);
+                let y = (cy - win_y) as f64 / sf.max(0.1);
+                codex_notes::over_paper(x, y) || journal_window::over_launcher(x, y)
+            };
 
             // Map window-relative (rx, ry) into exact pet-local (pet_rx, pet_ry):
             // - In 2D mode (and Win7 ULW), when the window hits a min floor larger than `base * scale`,
@@ -6693,6 +6706,7 @@ fn start_hit_test_loop(
                 let lbtn = input_hook::win_async_primary_button_down()
                     || input_hook::win_hook_left_button_down();
                 if is_drag
+                    || mouse_yield::external_press()
                     || is_win7_ulw
                     || effective_locked
                     || is_menu
@@ -6702,7 +6716,7 @@ fn start_hit_test_loop(
                 {
                     win_press_start = None;
                 } else if !win_lbtn_was_down && lbtn {
-                    let hit_pet = if over_interactive {
+                    let hit_pet = if over_interactive && !over_widget {
                         win_our_hwnd_opt
                             .map(|h| win_point_belongs_to_pet(cx, cy, h))
                             .unwrap_or(false)
@@ -6771,7 +6785,7 @@ fn start_hit_test_loop(
             } else if is_win7_ulw {
                 false
             } else {
-                !over_interactive
+                !(over_interactive || over_widget)
             };
 
             #[cfg(not(target_os = "linux"))]
@@ -6831,7 +6845,7 @@ fn start_hit_test_loop(
                 if is_drag || effective_locked || is_menu || is_banner || is_treat || picker_bounds.is_some() {
                     mac_press_start = None;
                 } else if !mac_lbtn_was_down && lbtn {
-                    mac_press_start = if over_interactive {
+                    mac_press_start = if over_interactive && !over_widget {
                         input_hook::macos_hook::cursor_pos_points()
                     } else {
                         None
@@ -8020,7 +8034,15 @@ pub fn run() {
                 move || {
                     reload_and_emit_all(&http_handle);
                 },
-                move |ev| {
+                move |mut ev| {
+                    codex_notes::record(&ev);
+                    match task_journal::record(&ev) {
+                        Ok(true) => { let _ = agent_handle.emit("kuro-task-journal", ()); }
+                        Ok(false) => {}
+                        Err(e) => eprintln!("KuroCat task journal: {e}"),
+                    }
+                    ev.journal_turn = None;
+                    ev.journal_start = false;
                     let _ = agent_handle.emit("kuro-agent-event", &ev);
                     if let Ok(raw) = serde_json::to_string(&ev) {
                         obs::broadcast_raw("agentEvent", &raw);
@@ -8035,8 +8057,10 @@ pub fn run() {
             handle.listen("kuro-cats", |ev| {
                 obs::broadcast_raw("cats", ev.payload());
             });
-            handle.listen("kuro-privacy", |ev| {
+            let journal_handle = handle.clone();
+            handle.listen("kuro-privacy", move |ev| {
                 let active = ev.payload().trim() == "true";
+                if active { journal_window::dismiss(&journal_handle); }
                 obs::set_privacy_active(active);
             });
             handle.listen("kuro-game-active", |ev| {
@@ -8153,6 +8177,15 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            codex_notes::open_codex_thread,
+            task_journal::list_task_journal,
+            task_journal::mark_task_journal_read,
+            journal_window::open_task_journal,
+            journal_window::close_task_journal,
+            journal_window::set_task_journal_rect,
+            codex_notes::codex_note_states,
+            codex_notes::codex_thread_title,
+            codex_notes::set_codex_paper_rect,
             obs::load_local_whale_avatar,
             get_settings,
             trackpad_unavailable,

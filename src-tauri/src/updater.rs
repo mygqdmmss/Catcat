@@ -769,6 +769,10 @@ fn emit_progress(app: &AppHandle, stage: &str, message: impl Into<String>, info:
 }
 
 pub fn open_url_in_browser(url: &str) {
+    let _ = open_system_url(url);
+}
+
+pub(crate) fn open_system_url(url: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::ptr::{null, null_mut};
@@ -777,7 +781,7 @@ pub fn open_url_in_browser(url: &str) {
 
         let op: Vec<u16> = "open\0".encode_utf16().collect();
         let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe {
+        let result = unsafe {
             ShellExecuteW(
                 null_mut(),
                 op.as_ptr(),
@@ -785,17 +789,21 @@ pub fn open_url_in_browser(url: &str) {
                 null(),
                 null(),
                 SW_SHOWNORMAL,
-            );
+            ) as isize
+        };
+        if result <= 32 {
+            return Err(format!("ShellExecuteW returned {result}"));
         }
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+        std::process::Command::new("/usr/bin/open").arg(url).spawn().map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        std::process::Command::new("xdg-open").arg(url).spawn().map_err(|e| e.to_string())?;
     }
+    Ok(())
 }
 
 #[cfg(windows)]

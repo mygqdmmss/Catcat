@@ -39,6 +39,7 @@ export function withArmRootPush<T extends THREE.Material>(mat: T): T {
 export interface FurPalette3D {
   id: string;
   fur: string;
+  flank?: string;
   light: string;
   dark: string;
   patchA: string;
@@ -358,6 +359,7 @@ export function resolveFurPalette3D(skin: CatSkinConfig, style: RenderStyle3D): 
       return {
         id: skin.id || 'custom',
         fur: furHex,
+        flank: skin.flankColor ? parseRgbOrHexColor(skin.flankColor, furHex).hex : undefined,
         light: parseRgbOrHexColor(skin.bellyBibColor, '#faf8f2').hex,
         dark: parseRgbOrHexColor(skin.stripeColor || skin.furSecondaryColor || furHex, '#664422').hex,
         patchA: parseRgbOrHexColor(skin.maskColor, '#ea9445').hex,
@@ -440,6 +442,8 @@ export class FurShaderSystem {
       uPatchA: { value: new THREE.Color('#141315') },
       uPatchB: { value: new THREE.Color('#141315') },
       uPoint: { value: new THREE.Color('#141315') },
+      uFlank: { value: new THREE.Color() },
+      uFlankAmt: { value: 0 },
       uInner: { value: new THREE.Color('#272931') },
       uStripes: { value: 0 },
       uMuzzle: { value: 0 },
@@ -592,6 +596,8 @@ export class FurShaderSystem {
     `;
 
     const fragmentShader = `
+      uniform vec3 uFlank;
+      uniform float uFlankAmt;
       uniform vec3 uFur, uLight, uDark, uPatchA, uPatchB, uPoint, uInner, uPawColor, uEarOuter, uEarTip, uArmColor, uTailBase, uTailTip;
       uniform float uStripes, uMuzzle, uBib, uCalico, uTuxedo, uPoints, uInnerAmt, uShade, uIsDarkFur, uEarOuterAmt, uEarTipAmt, uArmColorAmt, uTailBaseAmt, uTailTipAmt, uTailStripes;
       uniform int uSpotCount;
@@ -677,8 +683,15 @@ export class FurShaderSystem {
 
           // 2) Seamless chest bib & lower torso markings (skip atan() entirely on solid breeds!)
           float bib = 0.0;
-          if (uBib > 0.01 || uTuxedo > 0.01 || uStripes > 0.01 || uCalico > 0.01 || (uPoints > 0.5 && uTuxedo > 0.5)) {
+          if (uBib > 0.01 || uTuxedo > 0.01 || uStripes > 0.01 || uCalico > 0.01 || uFlankAmt > 0.0) {
             float ang = abs(atan(p.x, p.z));
+            if (uFlankAmt > 0.0) {
+              float flank = smoothstep(0.44, 1.12, ang) * smoothstep(0.04, 0.28, p.y) * torsoZone;
+              #ifdef QUADRUPED
+                flank *= 1.0 - max(max(vQuadPart.x, vQuadPart.y), vQuadPart.z);
+              #endif
+              col = mix(col, uFlank, flank);
+            }
             if (uBib > 0.01 || uTuxedo > 0.01 || uCalico > 0.01) {
               float bibW = mix(0.46, 0.74, smoothstep(0.45, 1.35, p.y));
               bib = (1.0 - smoothstep(bibW * 0.88, bibW, ang)) * (1.0 - smoothstep(1.30, 1.48, p.y));
@@ -799,6 +812,11 @@ export class FurShaderSystem {
           #endif
           #ifdef ARM
             col = mix(col, uArmColor, uArmColorAmt * smoothstep(0.04, 0.28, vAlong));
+            if (uFlankAmt > 0.0) {
+              // Let the flank coat continue down the upper foreleg and meet the paw at the wrist.
+              col = mix(col, uFlank, 1.0 - smoothstep(0.22, 0.88, vAlong));
+              col = mix(col, uPawColor, smoothstep(0.82, 1.0, vAlong));
+            }
           #endif
           #ifdef TAIL
             col = mix(col, uTailBase, uTailBaseAmt * smoothstep(0.0, 0.24, vAlong));
@@ -933,6 +951,8 @@ export class FurShaderSystem {
       (this.uniforms[key].value as THREE.Color).set(hex);
     };
     setColor('uFur', p.fur);
+    setColor('uFlank', p.flank ?? p.fur);
+    this.uniforms.uFlankAmt.value = p.flank ? 1 : 0;
     setColor('uLight', p.light);
     setColor('uDark', p.dark);
     setColor('uPatchA', p.patchA);

@@ -309,6 +309,7 @@ pub(crate) struct LinuxInputRegionSpec {
     pub right_offset_log: i32,
     pub is_2d_stage: bool,
     pub picker_rects: Option<[(i32, i32, i32, i32); 3]>,
+    pub journal_rect: Option<(i32, i32, i32, i32)>,
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -516,16 +517,14 @@ pub(crate) fn build_linux_input_region_shape(
         );
     }
 
-    if let Some(picker_rects) = spec.picker_rects {
-        for &(x, y, w, h) in &picker_rects {
-            if w > 0 && h > 0 {
-                let cx0 = x.clamp(0, win_w);
-                let cy0 = y.clamp(0, win_h);
-                let cx1 = (x + w).clamp(cx0, win_w);
-                let cy1 = (y + h).clamp(cy0, win_h);
-                if cx1 > cx0 && cy1 > cy0 {
-                    rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
-                }
+    for (x, y, w, h) in spec.picker_rects.into_iter().flatten().chain(spec.journal_rect) {
+        if w > 0 && h > 0 {
+            let cx0 = x.clamp(0, win_w);
+            let cy0 = y.clamp(0, win_h);
+            let cx1 = x.saturating_add(w).clamp(cx0, win_w);
+            let cy1 = y.saturating_add(h).clamp(cy0, win_h);
+            if cx1 > cx0 && cy1 > cy0 {
+                rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
             }
         }
     }
@@ -629,6 +628,7 @@ mod tests {
             right_offset_log: 0,
             is_2d_stage: false,
             picker_rects: None,
+            journal_rect: None,
         };
         let shape = build_linux_input_region_shape(&base);
         // Cat center, tail, and keyboard must ALWAYS be clickable

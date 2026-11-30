@@ -36,6 +36,8 @@ import {
 } from './keyboard3d';
 import type { CatNameTagConfig } from './catNameTag';
 import { CatNameTag3D } from './catNameTag3d';
+import { KunkunTyping } from './kunkunTyping';
+import { TuantuanVisit3D } from './tuantuanVisit3d';
 
 export type CollarColorId = 'none' | 'red' | 'blue' | 'pink' | 'green';
 
@@ -924,6 +926,7 @@ export class KuroCatEngine3D {
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
+  private readonly tuantuanVisit = new TuantuanVisit3D(this.scene);
   private readonly camera: THREE.PerspectiveCamera;
   private readonly desk: KeyboardAndMouse3D;
   private readonly furSystem = new FurShaderSystem();
@@ -1160,6 +1163,7 @@ export class KuroCatEngine3D {
 
   // State machine
   private currentSkin: CatSkinConfig | null = null;
+  private readonly kunkunTyping = new KunkunTyping();
   private privacyTypingAt = -Infinity;
   private currentPalette: FurPalette3D | null = null;
   private renderStyle: RenderStyle3D = '3d';
@@ -2747,6 +2751,21 @@ export class KuroCatEngine3D {
     if (!this.disposed && !this.isContextLost()) this.renderer.render(this.scene, this.camera);
   }
 
+  public getMouthAnchor(): { x: number; y: number } | null {
+    if (this.disposed || !this.catRoot.visible || !this.currentSkin || this.currentSkin.id === 'dafeiyu') return null;
+    this.camera.updateWorldMatrix(true, false);
+    const ndc = this.noseMesh.getWorldPosition(this.tmpV1).project(this.camera);
+    if (Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1 || Math.abs(ndc.z) > 1) return null;
+    return { x: (ndc.x + 1) / 2, y: (1 - ndc.y) / 2 };
+  }
+
+  public previewTuantuanVisit(): boolean {
+    if (this.disposed || this.currentSkin?.id !== 'kunkun' || this.privacyMode || this.isHandoverActive()) return false;
+    if (!this.tuantuanVisit.start()) return false;
+    this.wakeRendering();
+    return true;
+  }
+
   public onDesktopStageCancelled(id: number): void {
     if (this.desktopStage?.owns(id)) this.cancelHandover();
   }
@@ -2761,6 +2780,7 @@ export class KuroCatEngine3D {
   }
 
   public stop(): void {
+    this.tuantuanVisit.cancel();
     // This engine is no longer rendering. A hidden decoder must not keep
     // advancing independently and reveal a stale character when we resume.
     if (this.isHandoverActive()) this.cancelHandover();
@@ -2812,6 +2832,7 @@ export class KuroCatEngine3D {
     this.cancelHandover();
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.stop();
+    this.tuantuanVisit.dispose();
     this.nameTag3d.dispose();
     this.desk.dispose();
     this.scene.traverse((obj) => {
@@ -2874,6 +2895,7 @@ export class KuroCatEngine3D {
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
     this.update(dt);
+    this.tuantuanVisit.update(this.camera, this.noseMesh, nowMs);
     this.renderer.render(this.scene, this.camera);
 
     if (this.rafId !== frameId) return;
@@ -2900,6 +2922,7 @@ export class KuroCatEngine3D {
       this.tailYowlAmt > 0.02 ||
       this.tailRecoil > 0.02 ||
       this.isHandoverActive() ||
+      this.tuantuanVisit.active ||
       this.treatActive ||
       this.treatPopScale > 0.01 ||
       this.treatLickAmt > 0.01 ||
@@ -2975,6 +2998,10 @@ export class KuroCatEngine3D {
 
   public setCatSkin(skin: CatSkinConfig): void {
     if (this.film) this.releaseCastHandover();
+    if (skin.id !== this.currentSkin?.id) {
+      this.kunkunTyping.reset();
+      this.tuantuanVisit.cancel();
+    }
     this.currentSkin = skin;
     if (skin.id === 'dafeiyu') {
       if (this.treatActive) this.stopTreatMode();
@@ -3451,6 +3478,7 @@ export class KuroCatEngine3D {
 
   public setKeyboardConfig(layout: KeyboardLayoutId, orient: KeyboardOrientation, white = false): void {
     this.desk.rebuildBoard(layout, orient, white);
+    this.kunkunTyping.reset();
     this.syncDeskFloorShadows();
     this.paws.L.keyId = null;
     this.paws.R.keyId = null;
@@ -3552,6 +3580,8 @@ export class KuroCatEngine3D {
   public setPrivacyMode(active: boolean): void {
     this.privacyMode = active;
     if (active) {
+      this.kunkunTyping.reset();
+      this.tuantuanVisit.cancel();
       if (this.isHandoverActive()) this.cancelHandover();
       this.desk.releaseAllKeys();
       this.paws.L.down = false;
@@ -3624,6 +3654,7 @@ export class KuroCatEngine3D {
   }
 
   public triggerSleepDemo(): void {
+    this.kunkunTyping.reset();
     this.isCross = false;
     this.annoy = 0;
     this.curiousUntil = -100;
@@ -4196,13 +4227,17 @@ export class KuroCatEngine3D {
       this.lastMouse = -100;
       this.leftMouseDown = false;
     }
-    this.wake(repeat ? 'gentle' : 'abrupt');
+    this.wake(repeat ? 'gentle' : 'abrupt', true);
     if (repeat) return;
 
     this.lastKey = this.elapsed;
     this.strokes.push(this.elapsed);
     const burst = this.strokes.filter((s) => this.elapsed - s < 0.18).length;
-    if (burst >= 4) {
+    if (this.currentSkin?.id === 'kunkun') {
+      const keyTop = this.desk.keyTopWorld(k.spec.id, this.tmpV1);
+      this.kunkunTyping.tap(this.elapsed, keyTop.x - this.homePos.x, keyTop.z - this.desk.boardGroup.position.z);
+      this.idleAct = null;
+    } else if (burst >= 4) {
       this.pokeAnnoy(0.32);
     }
 
@@ -4242,6 +4277,7 @@ export class KuroCatEngine3D {
   public onKeyUp(vk: number): void {
     const k = this.desk.resolveKey(vk);
     if (!k) return;
+    if (this.currentSkin?.id === 'kunkun' && k.down) this.kunkunTyping.release(this.elapsed);
     if (this.tailTap.keyId === k.spec.id) {
       this.tailTap.down = false;
     }
@@ -5059,8 +5095,9 @@ export class KuroCatEngine3D {
     this.rafId = requestAnimationFrame(this.renderFrame);
   }
 
-  private wake(mode: 'gentle' | 'abrupt' = 'gentle'): void {
+  private wake(mode: 'gentle' | 'abrupt' = 'gentle', fromKeyboard = false): void {
     const t = this.elapsed;
+    if (!fromKeyboard) this.kunkunTyping.reset();
     const wasAsleep = this.asleep;
     const recentlyWoken = wasAsleep || this.sleepAmt >= 0.45 || t - this.wakeAt < 1.2;
     this.lastInput = t;
@@ -5433,7 +5470,7 @@ export class KuroCatEngine3D {
 
     // Grumpy annoyance state
     if (!this.privacyMode && !this.asleep && !scruffWanted) {
-      if (cps > 8.5) {
+      if (cps > 8.5 && !(this.currentSkin?.id === 'kunkun' && t - this.lastKey < 1)) {
         this.pokeAnnoy((cps - 8.5) * 0.055 * dt);
       } else if (this.isCross && t - this.lastKey < 0.9 && cps >= 4) {
         this.lastPoke = t;
@@ -5456,6 +5493,10 @@ export class KuroCatEngine3D {
       this.annoy = Math.max(0, this.annoy - 0.35 * dt);
     }
     const cross = clamp(this.sCross.step(this.isCross ? 1 : 0, dt), 0, 1);
+    const habit = this.kunkunTyping;
+    const keyHeld = this.paws.L.down || this.paws.R.down || this.tailTap.down;
+    habit.update(t, idleSec, keyHeld, !this.privacyMode && !scruffWanted && !peekWanted && !this.treatActive &&
+      !this.desk.isGamepadActive() && !petActive && !chinActive && !dizzyActive && !boopActive && !this.isCross);
 
     // Calm idle fidgets & feline life vignettes (doze, yawn, stretch, groom, knead!)
     if (this.idleAct && t > this.idleAct.t0 + this.idleAct.dur) this.idleAct = null;
@@ -5492,7 +5533,7 @@ export class KuroCatEngine3D {
         this.yawnDoneThisIdle = true;
         this.idleAct = { kind: 'yawn', t0: t, dur: 2.5, side: Math.random() < 0.5 ? -1 : 1 };
         this.nextIdleAct = t + 4.2;
-      } else if (t >= this.nextIdleAct && idleSec > 2.6) {
+      } else if (t >= this.nextIdleAct && idleSec > 2.6 && habit.chinRest === 0) {
         const pool: IdleAct3D['kind'][] =
           idleSec > 7.5
             ? ['tilt', 'ear', 'slowBlink', 'look', 'tail', 'groom', 'groom', 'stretch', 'knead', 'yawn']
@@ -5668,8 +5709,8 @@ export class KuroCatEngine3D {
     // Suppress lateral spine-lean (e.g. mousing -0.24) during sideways ±1.28 rad Edge-Peek so it NEVER
     // rotates into an asymmetric ±29px vertical head shift that strands one paw and buries the other!
     this.bend.x = this.sShift.step(targetShift * peekCalm, dt) * peekCalm;
-    this.bend.z = this.sHunch.step(targetHunch * peekCalm, dt) * peekCalm;
-    this.bend.squash = this.sSquash.step(targetSquash, dt);
+    this.bend.z = this.sHunch.step(mix(targetHunch + habit.focus * 0.13, 0.45, habit.chinRest) * peekCalm, dt) * peekCalm;
+    this.bend.squash = this.sSquash.step(mix(targetSquash, 0.68, habit.chinRest), dt);
     this.bend.bellySwell =
       (this.sleepAmt * 0.095 + (typingActive ? 0.035 : 0) - scruff * 0.16 - this.stretchAmt * 0.05) * peekCalm;
 
@@ -5795,6 +5836,12 @@ export class KuroCatEngine3D {
       targetRoll = clamp(this.gpStickX * 0.11, -0.14, 0.14);
       targetGazeX = clamp(this.gpStickX * 0.62, -0.72, 0.72);
       targetGazeY = clamp(-0.34 + this.gpStickY * 0.22, -0.68, 0.25);
+    } else if (habit.gaze > 0.01) {
+      targetYaw = habit.gazeX * 0.19;
+      targetPitch = 0.15 * habit.gaze;
+      targetRoll = habit.gazeX * 0.055;
+      targetGazeX = habit.gazeX;
+      targetGazeY = habit.gazeY;
     } else if (lookCursor && (curiousNow || t - this.lastKey > 0.65)) {
       targetYaw = gx * (0.20 + curious * 0.14);
       targetPitch = -0.04 - gy * 0.14;
@@ -5810,6 +5857,10 @@ export class KuroCatEngine3D {
       targetGazeX = bias * 0.68;
       targetGazeY = -0.52;
     }
+
+    targetPitch = mix(targetPitch, 0.24, habit.chinRest);
+    targetRoll = mix(targetRoll, 0.045, habit.chinRest);
+    targetGazeY = mix(targetGazeY, -0.30, habit.chinRest);
 
     if (act) {
       if (act.kind === 'tilt') targetRoll += act.side * 0.19 * actEnv;
@@ -6006,6 +6057,7 @@ export class KuroCatEngine3D {
           -0.015,
         );
       }
+      e.group.rotation.x += habit.focus * 0.26;
     }
 
     // 7) Iconic KuroCat Eyes: open / curious / scruff wide / boop cross-eye / dizzy spirals / grumpy / happy arcs / petting lazy slits / sleep arcs
@@ -6085,7 +6137,7 @@ export class KuroCatEngine3D {
       e.squintSlit.visible = isPetSquint;
 
       if (showOpenEye) {
-        const lidClose = dizzy > 0.05 ? 0 : Math.max(blinkClose * 0.8, dozeClose * 0.86);
+        const lidClose = dizzy > 0.05 ? 0 : Math.max(blinkClose * 0.8, dozeClose * 0.86, habit.chinRest * 0.39);
         const eScale = this.currentContour.eyeScale;
         const eAspect = this.currentContour.eyeAspect;
         const irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09 + dizzy * 0.05);

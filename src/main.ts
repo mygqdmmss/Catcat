@@ -12,6 +12,9 @@ import {
   type TailKeyMode,
 } from './catEngine';
 import { catAudio } from './audio';
+import { CodexPaper } from './codexPaper';
+import { mountJournalLauncher } from './taskJournal';
+import { TuantuanVisitSchedule } from './tuantuanVisitSchedule';
 import {
   AgentCompanionController,
   computeAgentBubbleAnchor,
@@ -758,6 +761,23 @@ function scheduleAgentBubbleLayout(immediate = false): void {
   });
 }
 
+const codexPaper = new CodexPaper(document.getElementById('codex-paper')!, () =>
+  active3d && engine3d ? engine3d.getMouthAnchor() : null);
+const journalLauncher = mountJournalLauncher(document.getElementById('pet-stage')!);
+let journalPetVisible = true;
+let journalPetPaused = false;
+void listen<AgentCompanionEvent>('kuro-agent-event', ev => codexPaper.observe(ev.payload)).then(async () => {
+  const recent = await invoke<{ id: string; status: string; ts: number }[]>('codex_note_states');
+  for (const state of recent) {
+    codexPaper.observe({ kind: 'status', source: 'Codex', session: state.id, status: state.status, ts: state.ts });
+  }
+}).catch(() => {});
+const visitorSchedule = new TuantuanVisitSchedule();
+
+function inviteTuantuan(): boolean {
+  return Boolean(!privacyActive && active3d && settings.catBreed === 'kunkun' && engine3d?.previewTuantuanVisit());
+}
+
 const agentCompanion = new AgentCompanionController({
   bubbleEl: agentBubbleEl,
   getTarget: () => (active3d && engine3d ? engine3d : engine),
@@ -1185,6 +1205,8 @@ let adminStatus: { supported: boolean; elevated: boolean } = { supported: false,
 
 function syncMenuUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
+  codexPaper.render();
+  journalLauncher.refreshLocale();
   applyDomTranslations();
 
   const btnRestartAdmin = document.getElementById('btn-restart-admin') as HTMLButtonElement | null;
@@ -2505,6 +2527,8 @@ async function bootstrap(): Promise<void> {
     engine.setPrivacyMode(privacyActive);
     engine3d?.setPrivacyMode(privacyActive);
     agentCompanion.setPrivacyMode(privacyActive);
+    codexPaper.setPrivacy(privacyActive);
+    journalLauncher.setPrivacy(privacyActive);
   });
 
   const cleanupTransientPetOverlays = () => {
@@ -2522,12 +2546,16 @@ async function bootstrap(): Promise<void> {
   };
 
   await listen<boolean>('kuro-pet-visibility', (ev) => {
+    journalPetVisible = Boolean(ev.payload);
+    journalLauncher.setVisible(journalPetVisible && !journalPetPaused);
     if (!Boolean(ev.payload)) {
       cleanupTransientPetOverlays();
     }
   });
 
   await listen<boolean>('kuro-pause-guard', (ev) => {
+    journalPetPaused = Boolean(ev.payload);
+    journalLauncher.setVisible(journalPetVisible && !journalPetPaused);
     if (Boolean(ev.payload)) {
       cleanupTransientPetOverlays();
     }
@@ -2535,6 +2563,13 @@ async function bootstrap(): Promise<void> {
 
   await listen<AgentCompanionEvent>('kuro-agent-event', (ev) => {
     agentCompanion.handleEvent(ev.payload);
+    if (active3d && !privacyActive && settings.catBreed === 'kunkun' && visitorSchedule.observe(ev.payload)) {
+      inviteTuantuan();
+    }
+  });
+
+  await listen('kuro-invite-tuantuan', () => {
+    if (inviteTuantuan()) visitorSchedule.noteVisit();
   });
 
   await listen<PetInteractionEvent>('kuro-pet-interaction', (ev) => {
